@@ -674,7 +674,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
             mUidAllowedTransports.put(uid, transportsPacked);
         }
         if (DDBG) Log.d(TAG, "setUidsAllowedTransports: Processing " + uids.length + " UIDs...");
-        for (final var nai : mNetworkAgentInfos) {
+        for (final var nai : mNetworkAgentInfos.values()) {
             updateDisallowedUidsForNetwork(nai);
             if (nai.isVPN()) {
                 // VPNs manage their own allowed UID ranges, so we handle them via denylist above.
@@ -713,9 +713,9 @@ public class ConnectivityService extends IConnectivityManager.Stub
         final var disallowedUids = getUidsDisallowedByPolicyForNetwork(nai);
         final Set<Integer> prevDenylist;
         final Set<Integer> newDenylist = new ArraySet<Integer>();
-        synchronized (mNetworkForNetId) {
+        synchronized (mNetIdToAllowlist) {
             prevDenylist = mLastDisallowedUidsDenylist;
-            if (mNetworkForNetId.contains(netId)) {
+            if (mNetworkAgentInfos.values().stream().anyMatch(n -> n.network.getNetId() == netId)) {
                 // Only store the disallowed UIDs if this network still exists.
                 mNetIdToDisallowedUids.put(netId, disallowedUids);
             }
@@ -747,7 +747,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
         final var toAdd = newDenylist.stream().filter(uid -> !prevDenylist.contains(uid))
                 .collect(Collectors.toSet());
         if (DDBG) {
-            synchronized (mNetworkForNetId) {
+            synchronized (mNetIdToAllowlist) {
                 Log.d(TAG, ourTag + "Disallowed UIDs per netId: " + mNetIdToDisallowedUids);
             }
             Log.d(TAG, ourTag + "Prev denylist: " + prevDenylist);
@@ -823,7 +823,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
                 : newDefaultNetwork.network.netId;
         final var configs = new ArrayList<Pair<NativeUidRangeConfig, NativeUidRangeConfig>>();
         final var networksForUpdateDisallowedUids = new ArrayList<NetworkAgentInfo>();
-        synchronized (mNetworkForNetId) {
+        synchronized (mNetIdToAllowlist) {
             for (final var config : mNetIdToAllowlist.values()) {
                 final var configIsDefault =
                         config.subPriority == PREFERENCE_ORDER_LOWEST_WITH_DEFAULT;
@@ -841,7 +841,9 @@ public class ConnectivityService extends IConnectivityManager.Stub
                         new NativeUidRangeConfig(config.netId, config.uidRanges, subPriority);
                 mNetIdToAllowlist.put(newConfig.netId, newConfig);
                 configs.add(new Pair<>(config, newConfig));
-                final var nai = mNetworkForNetId.get(config.netId);
+                final var nai = mNetworkAgentInfos.values().stream()
+                        .filter(n -> n.network.getNetId() == config.netId)
+                        .findFirst().orElse(null);
                 if (nai != null) {
                     networksForUpdateDisallowedUids.add(nai);
                 }
@@ -877,7 +879,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
         if (DDBG) Log.d(TAG, ourTag + "begin");
         final var config = getAllowlistedNativeUidRangeConfigForNetwork(nai);
         final NativeUidRangeConfig lastConfig;
-        synchronized (mNetworkForNetId) {
+        synchronized (mNetIdToAllowlist) {
             lastConfig = mNetIdToAllowlist.get(netId);
             mNetIdToAllowlist.put(netId, config);
         }
@@ -3144,14 +3146,11 @@ public class ConnectivityService extends IConnectivityManager.Stub
 
     @Nullable
     private NetworkAgentInfo getConnectedOrConnectingVpnForUid(int uid) {
-        synchronized (mNetworkForNetId) {
-            for (int i = 0; i < mNetworkForNetId.size(); i++) {
-                final NetworkAgentInfo nai = mNetworkForNetId.valueAt(i);
-                if (nai.isVPN()
-                        && (nai.everConnected() || nai.networkInfo.isConnectedOrConnecting())
-                        && nai.networkCapabilities.appliesToUid(uid)) {
-                    return nai;
-                }
+        for (NetworkAgentInfo nai : mNetworkAgentInfos.values()) {
+            if (nai.isVPN()
+                    && (nai.everConnected() || nai.networkInfo.isConnectedOrConnecting())
+                    && nai.networkCapabilities.appliesToUid(uid)) {
+                return nai;
             }
         }
         return null;
@@ -6562,7 +6561,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
             loge("Error connecting NetworkAgent");
             mNetworkAgentInfos.remove(nai.network);
             final boolean wasDefault = isDefaultNetwork(nai);
-            synchronized (mNetworkForNetId) {
+            synchronized (mNetIdToAllowlist) {
                 mNetIdToAllowlist.remove(nai.network.getNetId());
                 mNetIdToDisallowedUids.remove(nai.network.getNetId());
             }
@@ -6711,7 +6710,7 @@ public class ConnectivityService extends IConnectivityManager.Stub
             mHandler.removeMessages(EVENT_TIMEOUT_NETWORK_SUSPENDED, nai);
         }
         nai.clatd.update();
-        synchronized (mNetworkForNetId) {
+        synchronized (mNetIdToAllowlist) {
             mNetIdToAllowlist.remove(nai.network.getNetId());
             mNetIdToDisallowedUids.remove(nai.network.getNetId());
         }
